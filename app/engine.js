@@ -23,8 +23,15 @@ const SW = (() => {
     return { auc: sum, limit, different: sum > limit, top: c.filter(x => x.size >= .3).slice(0, 4) }; }
   // Rows the seller may have trained on. Exact match on every shared column; needs at least 4 filled values.
   function seen(seller, buyer) { const k = r => r.filter(v => v != null).length < 4 ? null : r.join('|'), S = new Set(seller.map(k)); S.delete(null); return buyer.reduce((a, r, i) => (S.has(k(r)) && a.push(i), a), []); }
+  // Weak-spot finder: learns simple rules for where the AI is wrong on one half of the cases, then checks them on the other half.
+  function weakSpots(rows, y, p, names) { const n = rows.length, none = { tested: false, found: [] }; if (n < 80) return none; const r = rng(23), o = rows.map((_, i) => i); for (let i = n - 1; i > 0; i--) { const j = r() * (i + 1) | 0;[o[i], o[j]] = [o[j], o[i]]; }
+    const wrong = rows.map((_, i) => (p[i] >= .5) !== !!y[i] ? 1 : 0), A = o.slice(0, n >> 1), B = o.slice(n >> 1), R = [];
+    names.forEach((name, j) => { const v = A.map(i => rows[i][j]).filter(x => x != null).sort((a, b) => a - b); R.push({ j, name, op: 'missing', t: null, f: x => x[j] == null }); if (v.length < 20 || v[0] === v[v.length - 1]) return; if (v.every(x => x === 0 || x === 1)) [0, 1].forEach(t => R.push({ j, name, op: 'is', t, f: x => x[j] === t })); else new Set([1 / 3, .5, 2 / 3].map(q => v[Math.floor(q * v.length)])).forEach(t => { R.push({ j, name, op: 'at least', t, f: x => x[j] != null && x[j] >= t }, { j, name, op: 'below', t, f: x => x[j] != null && x[j] < t }); }); });
+    const stat = (S, f) => { let a = 0, b = 0, c = 0, d = 0; for (const i of S) if (f(rows[i])) { a += wrong[i]; b++; } else { c += wrong[i]; d++; } const q = (a + c) / (b + d); return { n: b, rate: b ? a / b : 0, rest: d ? c / d : 0, m: d, z: b && d && q > 0 && q < 1 ? (a / b - c / d) / Math.sqrt(q * (1 - q) * (1 / b + 1 / d)) : 0 }; };
+    const used = new Set(), top = R.map(x => ({ x, s: stat(A, x.f) })).filter(k => Math.min(k.s.n, k.s.m) >= 15).sort((a, b) => b.s.z - a.s.z).filter(k => !used.has(k.x.j) && used.add(k.x.j)).slice(0, 3).filter(k => k.s.z > 1);
+    const found = top.map(k => ({ name: k.x.name, op: k.x.op, t: k.x.t, ...stat(B, k.x.f) })).filter(k => Math.min(k.n, k.m) >= 15 && k.z > 2.13); return { tested: true, found }; } // 2.13 = one-sided 5% shared over 3 rules
   function csv(t) { const R = []; let r = [], c = '', q = false; t = t.replace(/^\uFEFF/, ''); for (let i = 0; i < t.length; i++) { const h = t[i]; if (q) { if (h === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += h; } else if (h === '"') q = true; else if (h === ',') { r.push(c); c = ''; } else if (h === '\n' || h === '\r') { if (h === '\r' && t[i + 1] === '\n') i++; r.push(c); if (r.some(x => x.trim())) R.push(r); r = []; c = ''; } else c += h; } r.push(c); if (r.some(x => x.trim())) R.push(r); const head = (R.shift() || []).map(x => x.trim()); return { head, rows: R.map(x => head.map((_, i) => (x[i] ?? '').trim())) }; }
   const num = v => v === '' || v == null || /^(na|nan|null|\?)$/i.test(v) ? null : Number.isFinite(+v) ? +v : null;
-  return { auc, acc, METRICS, MIN, examine, differences, seen, csv, num, rng };
+  return { auc, acc, METRICS, MIN, examine, differences, weakSpots, seen, csv, num, rng };
 })();
 if (typeof module !== 'undefined') module.exports = SW;

@@ -1,0 +1,10 @@
+Written before any score was computed.
+AI under test: alt-profanity-check 1.9.1 from PyPI (open source), used unchanged. Its page repeats the claim "Test Accuracy 95.0%, Balanced 93.0%".
+Buyer story: a community moderator wants to flag offensive tweets.
+Main exam: the complete official OLID / OffensEval 2019 sub-task A test set (tweets labelled offensive or not by people), all rows.
+Second exam (larger, reported whatever happens): the OLID training set.
+Measure: accuracy, as claimed. Accepted drop 0.05, so pass mark 0.90. Verdict by ScoreWitness engine unchanged (AI probability, cut-off 0.5).
+Also report: balanced accuracy, the score from always answering "not offensive", and agreement of the 0.5 cut-off with the tool's own yes/no output.
+Seen-before check: exact text overlap with the filter's published training file, if it can be read.
+Known limits: OLID's meaning of "offensive" is wider than the filter's "profane"; people disagree on labels, so 95% may be out of reach for any AI here.
+Mon Dec 28 07:57:10 UTC 2026
