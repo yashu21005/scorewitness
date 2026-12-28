@@ -25,6 +25,9 @@ const SW = (() => {
     let verdict = few || !(lo === lo) ? 'cannot tell' : lo >= mark ? 'supported' : hi < mark ? 'not supported' : 'cannot tell'; if (verdict === 'supported' && useless) verdict = 'cannot tell';
     let miss = 0, fa = 0; y.forEach((v, i) => { if (v && p[i] < .5) miss++; if (!v && p[i] >= .5) fa++; });
     return { score, lo, hi, n, pos, neg, few, verdict, missed: miss, falseAlarms: fa, guess, useless, people: G.length, repeated: rep }; }
+  // Many right/wrong answers grouped by sentence or person: r = [[right, total], ...]. Range is exact after shrinking to the effective size.
+  function grouped(r, mark) { const n = r.reduce((s, x) => s + x[1], 0), k = r.reduce((s, x) => s + x[0], 0), q = k / n, g = r.length, v = r.reduce((s, x) => s + (x[0] - q * x[1]) ** 2, 0) * g / (g - 1) / (n * n), base = q * (1 - q) / n, m = Math.max(1, Math.floor(n / Math.max(1, base > 0 ? v / base : n / g))), K = Math.min(m, Math.floor(q * m + 1e-9)), lo = share(m, K)[0], hi = share(m, Math.min(m, K + 1))[1];
+    return { score: q, lo, hi, n, groups: g, verdict: lo >= mark ? 'supported' : hi < mark ? 'not supported' : 'cannot tell' }; }
   // Small regularised logistic model: can it tell the seller's rows from the buyer's? Uses values, squares and missingness.
   function prep(rows, tr) { const c = rows[0].length, mu = [], sd = [], X = rows.map(() => []); for (let j = 0; j < c; j++) { const v = tr.map(i => rows[i][j]).filter(x => x != null), m = v.reduce((s, x) => s + x, 0) / (v.length || 1), s = Math.sqrt(v.reduce((t, x) => t + (x - m) ** 2, 0) / (v.length || 1)) || 1; rows.forEach((r, i) => { const z = r[j] == null ? 0 : Math.max(-4, Math.min(4, (r[j] - m) / s)); X[i].push(z, r[j] == null ? 0 : (z * z - 1) / 2, r[j] == null ? 1 : 0); }); } return X; }
   function fit(X, y, tr) { const d = X[0].length, w = new Float64Array(d + 1), g = new Float64Array(d + 1), v = new Float64Array(d + 1), n = tr.length; for (let t = 0; t < 120; t++) { g.fill(0); for (const i of tr) { let s = w[d]; for (let k = 0; k < d; k++) s += w[k] * X[i][k]; const e = 1 / (1 + Math.exp(-s)) - y[i]; for (let k = 0; k < d; k++) g[k] += e * X[i][k]; g[d] += e; } for (let k = 0; k <= d; k++) { v[k] = .85 * v[k] + g[k] / n + (k < d ? .02 * w[k] : 0); w[k] -= .15 * v[k]; } } return w; }
@@ -61,6 +64,6 @@ const SW = (() => {
     if (q) throw Error('A quote mark is opened but never closed.'); row(); const head = (R.shift() || []).map(x => x.trim().toLowerCase()); const d = head.find((x, i) => x && head.indexOf(x) !== i); if (d) throw Error(`Two columns are called "${d}".`);
     R.forEach((x, i) => { if (x.length !== head.length) throw Error(`Row ${i + 2} has ${x.length} cells, but the header has ${head.length}. Check for commas used as decimal points.`); }); return { head, rows: R.map(x => x.map(v => v.trim())) }; }
   const num = v => v === '' || v == null || /^(na|nan|null|\?)$/i.test(v) ? null : Number.isFinite(+v) && Math.abs(+v) < 1e15 ? +v : null;
-  return { auc, acc, METRICS, MIN, examine, differences, weakSpots, smart, seen, csv, num, rng };
+  return { auc, acc, METRICS, MIN, examine, differences, weakSpots, smart, grouped, seen, csv, num, rng };
 })();
 if (typeof module !== 'undefined') module.exports = SW;
