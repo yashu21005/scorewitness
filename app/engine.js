@@ -30,8 +30,17 @@ const SW = (() => {
     const stat = (S, f) => { let a = 0, b = 0, c = 0, d = 0; for (const i of S) if (f(rows[i])) { a += wrong[i]; b++; } else { c += wrong[i]; d++; } const q = (a + c) / (b + d); return { n: b, rate: b ? a / b : 0, rest: d ? c / d : 0, m: d, z: b && d && q > 0 && q < 1 ? (a / b - c / d) / Math.sqrt(q * (1 - q) * (1 / b + 1 / d)) : 0 }; };
     const used = new Set(), top = R.map(x => ({ x, s: stat(A, x.f) })).filter(k => Math.min(k.s.n, k.s.m) >= 15).sort((a, b) => b.s.z - a.s.z).filter(k => !used.has(k.x.j) && used.add(k.x.j)).slice(0, 3).filter(k => k.s.z > 1);
     const found = top.map(k => ({ name: k.x.name, op: k.x.op, t: k.x.t, ...stat(B, k.x.f) })).filter(k => Math.min(k.n, k.m) >= 15 && k.z > 2.13); return { tested: true, found }; } // 2.13 = one-sided 5% shared over 3 rules
+  // Smart exam core. Cases are checked in a random order fixed in advance. Two bets are kept: one against "accuracy is below
+  // the mark", one against "accuracy is at or above the mark". By Ville's inequality a true claim is rejected with chance <= alpha,
+  // however often you look. Sampling without replacement: Waudby-Smith and Ramdas, "Estimating means of bounded random variables by betting".
+  function smart(N,mark,alpha=.025){let t=0,S=0,up=0,dn=0,done=null;const need=Math.ceil(mark*N-1e-9),L=Math.log(1/alpha),hi=need/N,lo=(need-1)/N; // integers: pass means at least `need` right
+  return{add(x){if(done)return done;const left=N-t,a=(N*lo-S)/left,b=(N*hi-S)/left; // chance the next case is right if the total is just below / just at the mark
+  const mu=(S+mark)/(t+1),v=Math.max(.01,mu*(1-mu)),c=.9;
+  if(a<-1e-12)up=Infinity;else if(a<=1e-12){if(x)up=Infinity}else if(a<1){const l=Math.max(0,Math.min((mu-a)/(v+(mu-a)**2),c/a));up+=Math.log(1+l*(x-a))}
+  if(b>1+1e-12)dn=Infinity;else if(b>=1-1e-12){if(!x)dn=Infinity}else if(b>0){const l=Math.max(0,Math.min((b-mu)/(v+(b-mu)**2),c/(1-b||1e-9)));dn+=Math.log(1-l*(x-b))}
+  t++;S+=x;if(S>=need)up=Infinity;if(S+N-t<need)dn=Infinity;if(up>=L)done='supported';else if(dn>=L)done='not supported';return done},get t(){return t},get up(){return Math.min(1,up/L)},get dn(){return Math.min(1,dn/L)}}}
   function csv(t) { const R = []; let r = [], c = '', q = false; t = t.replace(/^\uFEFF/, ''); for (let i = 0; i < t.length; i++) { const h = t[i]; if (q) { if (h === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += h; } else if (h === '"') q = true; else if (h === ',') { r.push(c); c = ''; } else if (h === '\n' || h === '\r') { if (h === '\r' && t[i + 1] === '\n') i++; r.push(c); if (r.some(x => x.trim())) R.push(r); r = []; c = ''; } else c += h; } r.push(c); if (r.some(x => x.trim())) R.push(r); const head = (R.shift() || []).map(x => x.trim()); return { head, rows: R.map(x => head.map((_, i) => (x[i] ?? '').trim())) }; }
   const num = v => v === '' || v == null || /^(na|nan|null|\?)$/i.test(v) ? null : Number.isFinite(+v) ? +v : null;
-  return { auc, acc, METRICS, MIN, examine, differences, weakSpots, seen, csv, num, rng };
+  return { auc, acc, METRICS, MIN, examine, differences, weakSpots, smart, seen, csv, num, rng };
 })();
 if (typeof module !== 'undefined') module.exports = SW;

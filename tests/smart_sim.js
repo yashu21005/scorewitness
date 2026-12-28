@@ -1,0 +1,12 @@
+// Error rates and cost of the smart exam. 10,000 runs per setting.
+const {Worker,isMainThread,workerData:W,parentPort}=require('worker_threads'),Smart=require('../app/engine.js').smart;
+const R=s=>()=>{s=(s+0x6D2B79F5)|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+function run(N,k,mark,r,flip=0){const a=new Uint8Array(N);for(let i=0;i<k;i++)a[i]=1;const E=Smart(N,mark);let v=null;for(let i=0;i<N&&!v;i++){const j=i+(r()*(N-i)|0),x=a[j];a[j]=a[i];v=E.add(flip&&r()<flip?1-x:x)}return[v,E.t]}
+const T=10000,ucl=(k,n)=>{const p=k/n;return p+1.645*Math.sqrt((p*(1-p)+.25/n)/n)+1.35/n};
+if(isMainThread){const jobs=[];for(const N of[100,300,1000])for(const m of[.7,.8,.9,.95])for(const s of[0,1])jobs.push({kind:'edge',N,m,s});
+for(const f of[.02,.05,.1])jobs.push({kind:'flip',N:300,m:.9,f});for(const[d,m]of[[-.15,.9],[-.077,.9],[-.05,.9],[.05,.9],[.08,.8],[-.1,.8]])for(const N of[300,1000])jobs.push({kind:'cost',N,m,d});
+let i=0;const out=[];for(let w=0;w<4;w++){const x=new Worker(__filename);const nx=()=>i<jobs.length?x.postMessage(jobs[i++]):x.terminate();x.on('message',m=>{out.push(m);nx();if(out.length==jobs.length){out.sort().forEach(l=>console.log(l));const e=out.filter(l=>l[0]=='e');console.log('WORST edge upper limit',Math.max(...e.map(l=>+l.match(/upper ([\d.]+)/)[1])),'% over',e.length,'settings')}});nx()}}
+else{let sd=1;parentPort.on('message',j=>{const need=Math.ceil(j.m*j.N-1e-9),r=R(j.N*1000+j.m*100+(j.s||0)+(j.d||0)*7777+(j.f||0)*31);
+if(j.kind=='edge'){const k=j.s?need-Math.max(1,Math.round(.01*j.N)):need,bad=j.s?'supported':'not supported';let b=0;for(let i=0;i<T;i++)b+=run(j.N,k,j.m,r)[0]==bad;parentPort.postMessage(`edge N=${j.N} mark ${j.m} true ${(k/j.N).toFixed(3)} wrong ${(100*b/T).toFixed(2)}% upper ${(100*ucl(b,T)).toFixed(2)}`)}
+if(j.kind=='flip'){let b=0;for(let i=0;i<T;i++)b+=run(j.N,Math.round(.93*j.N),j.m,r,j.f)[0]=='not supported';parentPort.postMessage(`flip ${j.f*100}% wrong human answers, true .93 mark .90: wrongly failed ${(100*b/T).toFixed(1)}%`)}
+if(j.kind=='cost'){const tr=j.m+j.d,o=[];let ok=0;for(let i=0;i<2000;i++){const x=run(j.N,Math.round(tr*j.N),j.m,r);o.push(x[1]);ok+=x[0]==(j.d<0?'not supported':'supported')}o.sort((a,b)=>a-b);const n0=((1.96*Math.sqrt(j.m*(1-j.m))+1.28*Math.sqrt(tr*(1-tr)))/j.d)**2,fx=Math.ceil(n0/(1+(n0-1)/j.N));parentPort.postMessage(`cost N=${j.N} mark ${j.m} true ${tr.toFixed(3)} right ${(ok/20).toFixed(1)}% median ${o[1000]} p90 ${o[1800]} | planned fixed exam, 90% power: about ${fx}`)}})}
