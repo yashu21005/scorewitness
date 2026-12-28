@@ -1,0 +1,30 @@
+// ScoreWitness engine. The verdict is plain statistics; the "difference finder" is a small model trained in the browser.
+const SW = (() => {
+  const rng = s => () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  function auc(y, p) { const o = p.map((v, i) => i).sort((a, b) => p[a] - p[b]); let n1 = 0, s = 0; for (let i = 0; i < o.length;) { let j = i; while (j < o.length && p[o[j]] === p[o[i]]) j++; const r = (i + j + 1) / 2; for (let k = i; k < j; k++) if (y[o[k]]) { s += r; n1++; } i = j; } const n0 = y.length - n1; return n1 && n0 ? (s - n1 * (n1 + 1) / 2) / (n1 * n0) : NaN; }
+  const acc = (y, p) => y.reduce((s, v, i) => s + ((p[i] >= .5) === !!v), 0) / y.length;
+  const MIN = 10, METRICS = { auc: { name: 'AUC', f: auc }, accuracy: { name: 'Accuracy', f: acc } };
+  // Verdict: 95% bootstrap interval against a pass mark that was fixed before the answers were compared.
+  function examine(y, p, metric, mark, B = 2000) { const f = METRICS[metric].f, n = y.length, pos = y.filter(Boolean).length, neg = n - pos, score = f(y, p), r = rng(7), b = [];
+    if (pos && neg) for (let t = 0; b.length < B && t < B * 5; t++) { const a = new Array(n), q = new Array(n); for (let i = 0; i < n; i++) { const j = r() * n | 0; a[i] = y[j]; q[i] = p[j]; } const v = f(a, q); if (v === v) b.push(v); }
+    b.sort((x, z) => x - z); const lo = b.length ? b[Math.floor(.025 * (b.length - 1))] : NaN, hi = b.length ? b[Math.ceil(.975 * (b.length - 1))] : NaN, few = Math.min(pos, neg) < MIN;
+    const verdict = few || !(lo === lo) ? 'cannot tell' : lo >= mark ? 'supported' : hi < mark ? 'not supported' : 'cannot tell';
+    let miss = 0, fa = 0; y.forEach((v, i) => { if (v && p[i] < .5) miss++; if (!v && p[i] >= .5) fa++; });
+    return { score, lo, hi, n, pos, neg, few, verdict, missed: miss, falseAlarms: fa }; }
+  // Small regularised logistic model: can it tell the seller's rows from the buyer's? Uses values, squares and missingness.
+  function prep(rows, tr) { const c = rows[0].length, mu = [], sd = [], X = rows.map(() => []); for (let j = 0; j < c; j++) { const v = tr.map(i => rows[i][j]).filter(x => x != null), m = v.reduce((s, x) => s + x, 0) / (v.length || 1), s = Math.sqrt(v.reduce((t, x) => t + (x - m) ** 2, 0) / (v.length || 1)) || 1; rows.forEach((r, i) => { const z = r[j] == null ? 0 : Math.max(-4, Math.min(4, (r[j] - m) / s)); X[i].push(z, r[j] == null ? 0 : (z * z - 1) / 2, r[j] == null ? 1 : 0); }); } return X; }
+  function fit(X, y, tr) { const d = X[0].length, w = new Float64Array(d + 1), g = new Float64Array(d + 1), v = new Float64Array(d + 1), n = tr.length; for (let t = 0; t < 120; t++) { g.fill(0); for (const i of tr) { let s = w[d]; for (let k = 0; k < d; k++) s += w[k] * X[i][k]; const e = 1 / (1 + Math.exp(-s)) - y[i]; for (let k = 0; k < d; k++) g[k] += e * X[i][k]; g[d] += e; } for (let k = 0; k <= d; k++) { v[k] = .85 * v[k] + g[k] / n + (k < d ? .02 * w[k] : 0); w[k] -= .15 * v[k]; } } return w; }
+  function differences(seller, buyer, names) { const rows = seller.concat(buyer), y = rows.map((_, i) => i < seller.length ? 0 : 1), r = rng(11), ord = rows.map((_, i) => i); for (let i = ord.length - 1; i > 0; i--) { const j = r() * (i + 1) | 0;[ord[i], ord[j]] = [ord[j], ord[i]]; }
+    const fold = []; const seen = [0, 0]; ord.forEach(i => fold[i] = seen[y[i]]++ % 5); const p = new Array(rows.length);
+    let sum = 0; for (let f = 0; f < 5; f++) { const tr = ord.filter(i => fold[i] !== f), te = ord.filter(i => fold[i] === f), X = prep(rows, tr), w = fit(X, y, tr), d = X[0].length; for (const i of te) { let s = w[d]; for (let k = 0; k < d; k++) s += w[k] * X[i][k]; p[i] = s; } sum += auc(te.map(i => y[i]), te.map(i => p[i])) / 5; }
+    const n1 = buyer.length, n0 = seller.length, limit = .5 + 3.3 * Math.sqrt((n1 + n0 + 1) / (12 * n1 * n0));
+    const st = (R, j) => { const v = R.map(x => x[j]).filter(x => x != null), m = v.reduce((s, x) => s + x, 0) / (v.length || 1); return { n: v.length, mean: m, sd: Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length || 1)), miss: 1 - v.length / R.length }; };
+    const c = names.map((name, j) => { const a = st(seller, j), b = st(buyer, j), s = Math.sqrt((a.sd ** 2 + b.sd ** 2) / 2) || 1, q = (a.miss + b.miss) / 2, shift = a.n && b.n ? Math.abs(b.mean - a.mean) / s : 0, gap = q > 0 && q < 1 ? Math.abs(b.miss - a.miss) / Math.sqrt(q * (1 - q)) : 0; return { name, seller: a.mean, buyer: b.mean, sellerMissing: a.miss, buyerMissing: b.miss, binary: seller.concat(buyer).every(x => x[j] == null || x[j] === 0 || x[j] === 1), kind: gap > shift ? 'missing' : 'value', size: Math.max(shift, gap) }; }).sort((x, z) => z.size - x.size);
+    return { auc: sum, limit, different: sum > limit, top: c.filter(x => x.size >= .3).slice(0, 4) }; }
+  // Rows the seller may have trained on. Exact match on every shared column; needs at least 4 filled values.
+  function seen(seller, buyer) { const k = r => r.filter(v => v != null).length < 4 ? null : r.join('|'), S = new Set(seller.map(k)); S.delete(null); return buyer.reduce((a, r, i) => (S.has(k(r)) && a.push(i), a), []); }
+  function csv(t) { const R = []; let r = [], c = '', q = false; t = t.replace(/^\uFEFF/, ''); for (let i = 0; i < t.length; i++) { const h = t[i]; if (q) { if (h === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += h; } else if (h === '"') q = true; else if (h === ',') { r.push(c); c = ''; } else if (h === '\n' || h === '\r') { if (h === '\r' && t[i + 1] === '\n') i++; r.push(c); if (r.some(x => x.trim())) R.push(r); r = []; c = ''; } else c += h; } r.push(c); if (r.some(x => x.trim())) R.push(r); const head = (R.shift() || []).map(x => x.trim()); return { head, rows: R.map(x => head.map((_, i) => (x[i] ?? '').trim())) }; }
+  const num = v => v === '' || v == null || /^(na|nan|null|\?)$/i.test(v) ? null : Number.isFinite(+v) ? +v : null;
+  return { auc, acc, METRICS, MIN, examine, differences, seen, csv, num, rng };
+})();
+if (typeof module !== 'undefined') module.exports = SW;
