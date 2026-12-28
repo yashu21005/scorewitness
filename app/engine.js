@@ -1,16 +1,30 @@
 // ScoreWitness engine. The verdict is plain statistics; the "difference finder" is a small model trained in the browser.
 const SW = (() => {
   const rng = s => () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-  function auc(y, p) { const o = p.map((v, i) => i).sort((a, b) => p[a] - p[b]); let n1 = 0, s = 0; for (let i = 0; i < o.length;) { let j = i; while (j < o.length && p[o[j]] === p[o[i]]) j++; const r = (i + j + 1) / 2; for (let k = i; k < j; k++) if (y[o[k]]) { s += r; n1++; } i = j; } const n0 = y.length - n1; return n1 && n0 ? (s - n1 * (n1 + 1) / 2) / (n1 * n0) : NaN; }
+  function auc(y, p) { if (p.some(v => !(v === v))) return NaN; const o = p.map((v, i) => i).sort((a, b) => p[a] - p[b]); let n1 = 0, s = 0; for (let i = 0; i < o.length;) { let j = i; while (j < o.length && p[o[j]] === p[o[i]]) j++; const r = (i + j + 1) / 2; for (let k = i; k < j; k++) if (y[o[k]]) { s += r; n1++; } i = j; } const n0 = y.length - n1; return n1 && n0 ? (s - n1 * (n1 + 1) / 2) / (n1 * n0) : NaN; }
   const acc = (y, p) => y.reduce((s, v, i) => s + ((p[i] >= .5) === !!v), 0) / y.length;
   const MIN = 10, METRICS = { auc: { name: 'AUC', f: auc }, accuracy: { name: 'Accuracy', f: acc } };
-  // Verdict: 95% bootstrap interval against a pass mark that was fixed before the answers were compared.
-  function examine(y, p, metric, mark, B = 2000) { const f = METRICS[metric].f, n = y.length, pos = y.filter(Boolean).length, neg = n - pos, score = f(y, p), r = rng(7), b = [];
-    if (pos && neg) for (let t = 0; b.length < B && t < B * 5; t++) { const a = new Array(n), q = new Array(n); for (let i = 0; i < n; i++) { const j = r() * n | 0; a[i] = y[j]; q[i] = p[j]; } const v = f(a, q); if (v === v) b.push(v); }
-    b.sort((x, z) => x - z); const lo = b.length ? b[Math.floor(.025 * (b.length - 1))] : NaN, hi = b.length ? b[Math.ceil(.975 * (b.length - 1))] : NaN, few = Math.min(pos, neg) < MIN;
-    const verdict = few || !(lo === lo) ? 'cannot tell' : lo >= mark ? 'supported' : hi < mark ? 'not supported' : 'cannot tell';
+  // Exact (Clopper-Pearson) range for a share: k right out of n.
+  const LF = [0, 0]; const lf = n => { while (LF.length <= n) LF.push(LF[LF.length - 1] + Math.log(LF.length)); return LF[n]; };
+  const tail = (n, k, q) => { if (k <= 0) return 1; if (q <= 0) return 0; if (q >= 1) return 1; let t = 0; for (let i = k; i <= n; i++) t += Math.exp(lf(n) - lf(i) - lf(n - i) + i * Math.log(q) + (n - i) * Math.log(1 - q)); return Math.min(1, t); }; // P(X >= k)
+  const root = f => { let a = 0, b = 1; for (let i = 0; i < 40; i++) { const m = (a + b) / 2; if (f(m)) b = m; else a = m; } return (a + b) / 2; };
+  const share = (n, k) => [k <= 0 ? 0 : root(q => tail(n, k, q) >= .025), k >= n ? 1 : root(q => 1 - tail(n, k + 1, q) <= .025)];
+  // Hanley-McNeil error of an AUC whose true value is A; the larger of its two orientations.
+  const hm = (A, p, n) => { const a = A / (2 - A), b = 2 * A * A / (1 + A), f = (x, y) => (A * (1 - A) + (x - 1) * (a - A * A) + (y - 1) * (b - A * A)) / (x * y); return Math.sqrt(Math.max(f(p, n), f(n, p), 1e-12)); };
+  // Verdict: a 95% range against a pass mark fixed before the answers were compared. `people` groups rows of the same person.
+  // Accuracy uses the exact range; AUC uses the wider of the bootstrap and Hanley-McNeil ranges. Repeated people shrink the effective size.
+  function examine(y, p, metric, mark, B = 2000, people = null) { const n = y.length, pos = y.filter(Boolean).length, neg = n - pos, score = METRICS[metric].f(y, p), r = rng(7), few = Math.min(pos, neg) < MIN;
+    const id = new Map(), G = []; y.forEach((_, i) => { const k = people && people[i] ? 'p' + people[i] : 'r' + i; if (!id.has(k)) { id.set(k, G.length); G.push([]); } G[id.get(k)].push(i); }); const rep = G.length < n; let lo = NaN, hi = NaN, size = 1;
+    if (pos && neg) { const o = p.map((_, i) => i).sort((a, b) => p[a] - p[b]), rank = new Int32Array(n); let ties = 0; o.forEach((i, k) => { if (k && p[i] !== p[o[k - 1]]) ties++; rank[i] = ties; });
+      const boot = groups => { const v = [], g = rng(7); for (let t = 0; v.length < B && t < B * 5; t++) { const P = new Float64Array(ties + 1), Q = new Float64Array(ties + 1); let a = 0, m = 0, right = 0; for (let k = 0; k < groups.length; k++) for (const i of groups[g() * groups.length | 0]) { m++; if (y[i]) { P[rank[i]]++; a++; } else Q[rank[i]]++; if ((p[i] >= .5) === !!y[i]) right++; } if (metric === 'accuracy') { v.push(right / m); continue; } if (!a || a === m) continue; let below = 0, u = 0; for (let k = 0; k <= ties; k++) { u += P[k] * (below + Q[k] / 2); below += Q[k]; } v.push(u / (a * (m - a))); } return v.sort((a, b) => a - b); };
+      const sd = v => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length); };
+      if (rep) { const a = sd(boot(G)), b = sd(boot(y.map((_, i) => [i]))); size = b > 1e-9 ? Math.max(1, (a / b) ** 2) : n / G.length; }
+      if (metric === 'accuracy') { const m = Math.max(1, Math.floor(n / size)), k = Math.min(m, Math.floor(score * m + 1e-9)); [lo, hi] = share(m, k); if (rep) hi = Math.max(hi, share(m, Math.min(m, k + 1))[1]); }
+      else { const v = boot(G), P = Math.max(1, pos / size), Q = Math.max(1, neg / size); lo = v.length ? v[Math.floor(.025 * (v.length - 1))] : NaN; hi = v.length ? v[Math.ceil(.975 * (v.length - 1))] : NaN; const L = root(A => (score - A) / hm(A, P, Q) <= 1.96), H = score >= 1 ? 1 : root(A => (score - A) / hm(A, P, Q) < -1.96); lo = Math.min(lo, L); hi = Math.max(hi, H); } }
+    const guess = Math.max(pos, neg) / n, useless = metric === 'accuracy' ? score <= guess : false;
+    let verdict = few || !(lo === lo) ? 'cannot tell' : lo >= mark ? 'supported' : hi < mark ? 'not supported' : 'cannot tell'; if (verdict === 'supported' && useless) verdict = 'cannot tell';
     let miss = 0, fa = 0; y.forEach((v, i) => { if (v && p[i] < .5) miss++; if (!v && p[i] >= .5) fa++; });
-    return { score, lo, hi, n, pos, neg, few, verdict, missed: miss, falseAlarms: fa }; }
+    return { score, lo, hi, n, pos, neg, few, verdict, missed: miss, falseAlarms: fa, guess, useless, people: G.length, repeated: rep }; }
   // Small regularised logistic model: can it tell the seller's rows from the buyer's? Uses values, squares and missingness.
   function prep(rows, tr) { const c = rows[0].length, mu = [], sd = [], X = rows.map(() => []); for (let j = 0; j < c; j++) { const v = tr.map(i => rows[i][j]).filter(x => x != null), m = v.reduce((s, x) => s + x, 0) / (v.length || 1), s = Math.sqrt(v.reduce((t, x) => t + (x - m) ** 2, 0) / (v.length || 1)) || 1; rows.forEach((r, i) => { const z = r[j] == null ? 0 : Math.max(-4, Math.min(4, (r[j] - m) / s)); X[i].push(z, r[j] == null ? 0 : (z * z - 1) / 2, r[j] == null ? 1 : 0); }); } return X; }
   function fit(X, y, tr) { const d = X[0].length, w = new Float64Array(d + 1), g = new Float64Array(d + 1), v = new Float64Array(d + 1), n = tr.length; for (let t = 0; t < 120; t++) { g.fill(0); for (const i of tr) { let s = w[d]; for (let k = 0; k < d; k++) s += w[k] * X[i][k]; const e = 1 / (1 + Math.exp(-s)) - y[i]; for (let k = 0; k < d; k++) g[k] += e * X[i][k]; g[d] += e; } for (let k = 0; k <= d; k++) { v[k] = .85 * v[k] + g[k] / n + (k < d ? .02 * w[k] : 0); w[k] -= .15 * v[k]; } } return w; }
@@ -24,8 +38,10 @@ const SW = (() => {
   // Rows the seller may have trained on. Exact match on every shared column; needs at least 4 filled values.
   function seen(seller, buyer) { const k = r => r.filter(v => v != null).length < 4 ? null : r.join('|'), S = new Set(seller.map(k)); S.delete(null); return buyer.reduce((a, r, i) => (S.has(k(r)) && a.push(i), a), []); }
   // Weak-spot finder: learns simple rules for where the AI is wrong on one half of the cases, then checks them on the other half.
-  function weakSpots(rows, y, p, names) { const n = rows.length, none = { tested: false, found: [] }; if (n < 80) return none; const r = rng(23), o = rows.map((_, i) => i); for (let i = n - 1; i > 0; i--) { const j = r() * (i + 1) | 0;[o[i], o[j]] = [o[j], o[i]]; }
-    const wrong = rows.map((_, i) => (p[i] >= .5) !== !!y[i] ? 1 : 0), A = o.slice(0, n >> 1), B = o.slice(n >> 1), R = [];
+  function weakSpots(rows, y, p, names, people = null) { const n = rows.length, none = { tested: false, found: [] }; if (n < 80) return none; const r = rng(23), o = rows.map((_, i) => i); for (let i = n - 1; i > 0; i--) { const j = r() * (i + 1) | 0;[o[i], o[j]] = [o[j], o[i]]; }
+    const wrong = rows.map((_, i) => (p[i] >= .5) !== !!y[i] ? 1 : 0), one = new Set(), O = o.filter(i => !people || !people[i] || !one.has(people[i]) && one.add(people[i])), A = O.slice(0, O.length >> 1), B = O.slice(O.length >> 1), R = []; if (O.length < 80) return none;
+    // one random case per person, because repeats would look like extra evidence
+   
     names.forEach((name, j) => { const v = A.map(i => rows[i][j]).filter(x => x != null).sort((a, b) => a - b); R.push({ j, name, op: 'missing', t: null, f: x => x[j] == null }); if (v.length < 20 || v[0] === v[v.length - 1]) return; if (v.every(x => x === 0 || x === 1)) [0, 1].forEach(t => R.push({ j, name, op: 'is', t, f: x => x[j] === t })); else new Set([1 / 3, .5, 2 / 3].map(q => v[Math.floor(q * v.length)])).forEach(t => { R.push({ j, name, op: 'at least', t, f: x => x[j] != null && x[j] >= t }, { j, name, op: 'below', t, f: x => x[j] != null && x[j] < t }); }); });
     const stat = (S, f) => { let a = 0, b = 0, c = 0, d = 0; for (const i of S) if (f(rows[i])) { a += wrong[i]; b++; } else { c += wrong[i]; d++; } const q = (a + c) / (b + d); return { n: b, rate: b ? a / b : 0, rest: d ? c / d : 0, m: d, z: b && d && q > 0 && q < 1 ? (a / b - c / d) / Math.sqrt(q * (1 - q) * (1 / b + 1 / d)) : 0 }; };
     const used = new Set(), top = R.map(x => ({ x, s: stat(A, x.f) })).filter(k => Math.min(k.s.n, k.s.m) >= 15).sort((a, b) => b.s.z - a.s.z).filter(k => !used.has(k.x.j) && used.add(k.x.j)).slice(0, 3).filter(k => k.s.z > 1);
@@ -39,8 +55,12 @@ const SW = (() => {
   if(a<-1e-12)up=Infinity;else if(a<=1e-12){if(x)up=Infinity}else if(a<1){const l=Math.max(0,Math.min((mu-a)/(v+(mu-a)**2),c/a));up+=Math.log(1+l*(x-a))}
   if(b>1+1e-12)dn=Infinity;else if(b>=1-1e-12){if(!x)dn=Infinity}else if(b>0){const l=Math.max(0,Math.min((b-mu)/(v+(b-mu)**2),c/(1-b||1e-9)));dn+=Math.log(1-l*(x-b))}
   t++;S+=x;if(S>=need)up=Infinity;if(S+N-t<need)dn=Infinity;if(up>=L)done='supported';else if(dn>=L)done='not supported';return done},get t(){return t},get up(){return Math.min(1,up/L)},get dn(){return Math.min(1,dn/L)}}}
-  function csv(t) { const R = []; let r = [], c = '', q = false; t = t.replace(/^\uFEFF/, ''); for (let i = 0; i < t.length; i++) { const h = t[i]; if (q) { if (h === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += h; } else if (h === '"') q = true; else if (h === ',') { r.push(c); c = ''; } else if (h === '\n' || h === '\r') { if (h === '\r' && t[i + 1] === '\n') i++; r.push(c); if (r.some(x => x.trim())) R.push(r); r = []; c = ''; } else c += h; } r.push(c); if (r.some(x => x.trim())) R.push(r); const head = (R.shift() || []).map(x => x.trim()); return { head, rows: R.map(x => head.map((_, i) => (x[i] ?? '').trim())) }; }
-  const num = v => v === '' || v == null || /^(na|nan|null|\?)$/i.test(v) ? null : Number.isFinite(+v) ? +v : null;
+  // Strict CSV: a damaged file is refused, never guessed at.
+  function csv(t) { const R = []; let r = [], c = '', q = false, was = false; t = t.replace(/^\uFEFF/, ''); const cell = () => { r.push(c); c = ''; was = false; }, row = () => { cell(); if (r.some(x => x.trim())) R.push(r); r = []; };
+    for (let i = 0; i < t.length; i++) { const h = t[i]; if (q) { if (h === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else { q = false; was = true; } } else c += h; } else if (h === '"') { if (c.trim() || was) throw Error(`Row ${R.length + 1} has a stray quote mark.`); c = ''; q = true; } else if (h === ',') cell(); else if (h === '\n' || h === '\r') { if (h === '\r' && t[i + 1] === '\n') i++; row(); } else if (was && h.trim()) throw Error(`Row ${R.length + 1} has text after a closing quote.`); else c += h; }
+    if (q) throw Error('A quote mark is opened but never closed.'); row(); const head = (R.shift() || []).map(x => x.trim().toLowerCase()); const d = head.find((x, i) => x && head.indexOf(x) !== i); if (d) throw Error(`Two columns are called "${d}".`);
+    R.forEach((x, i) => { if (x.length !== head.length) throw Error(`Row ${i + 2} has ${x.length} cells, but the header has ${head.length}. Check for commas used as decimal points.`); }); return { head, rows: R.map(x => x.map(v => v.trim())) }; }
+  const num = v => v === '' || v == null || /^(na|nan|null|\?)$/i.test(v) ? null : Number.isFinite(+v) && Math.abs(+v) < 1e15 ? +v : null;
   return { auc, acc, METRICS, MIN, examine, differences, weakSpots, smart, seen, csv, num, rng };
 })();
 if (typeof module !== 'undefined') module.exports = SW;
